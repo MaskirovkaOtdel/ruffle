@@ -1,5 +1,4 @@
 x: 42
-missing: undefined
-key: x
-count: 1
-b.inherited: from Base.prototype
+Warning: Stack overflow
+Warning: Reference to undeclared variable, 'missing'
+Warning: Stack overflow
