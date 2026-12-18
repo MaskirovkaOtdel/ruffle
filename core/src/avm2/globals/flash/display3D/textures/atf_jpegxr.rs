@@ -16,10 +16,20 @@ pub fn do_compressed_upload<'gc>(
     byte_array_offset: usize,
     is_cube: bool,
 ) -> Result<(), Error<'gc>> {
-    let bytes = data.as_bytearray().unwrap();
-    let raw_atf = &ByteArrayStorage::bytes(&bytes)[byte_array_offset..];
+    // The bytes and the offset are supplied by ActionScript, so nothing in
+    // this function may panic on malformed input: every failure to parse or
+    // decode the ATF data is reported as error 3679, the same error used
+    // below for ATF dimensions that do not match the texture. The texture is
+    // only written once the whole image has been decoded, so returning an
+    // error partway through leaves it unchanged.
+    let Some(bytes) = data.as_bytearray() else {
+        return Err(make_error_3679(activation));
+    };
+    let Some(raw_atf) = ByteArrayStorage::bytes(&bytes).get(byte_array_offset..) else {
+        return Err(make_error_3679(activation));
+    };
 
-    let atf_texture = ATFTexture::from_bytes(raw_atf).expect("Failed to parse ATF texture");
+    let atf_texture = ATFTexture::from_bytes(raw_atf).map_err(|_| make_error_3679(activation))?;
 
     if atf_texture.width != texture.handle().width()
         || atf_texture.height != texture.handle().height()
@@ -33,11 +43,18 @@ pub fn do_compressed_upload<'gc>(
 
     // Just use the first mip level for now. We ignore the builtin format - the JPEG-XR format
     // appears to override it
-    let bitmap = match &atf_texture.face_mip_data[0][0] {
+    let Some(first_mip) = atf_texture
+        .face_mip_data
+        .first()
+        .and_then(|face| face.first())
+    else {
+        return Err(make_error_3679(activation));
+    };
+    let bitmap = match first_mip {
         ATFTextureData::JpegXR(bytes) => {
-            check_size(bytes, atf_texture.width, atf_texture.height);
+            check_size(activation, bytes, atf_texture.width, atf_texture.height)?;
             jpegxr::decode_rgba8(bytes)
-                .expect("Failed to decode JPEG-XR image")
+                .map_err(|_| make_error_3679(activation))?
                 .data
         }
         ATFTextureData::CompressedAlpha {
@@ -47,55 +64,61 @@ pub fn do_compressed_upload<'gc>(
             jpegxr_bgr: orig_jpegxr_bgr,
         } => {
             let dxt1_alpha =
-                decompress_lzma(dxt1_alpha_compressed).expect("Failed to decompress DXT1 alpha");
+                decompress_lzma(dxt1_alpha_compressed).map_err(|_| make_error_3679(activation))?;
             let dxt5_rgb =
-                decompress_lzma(dxt5_rgb_compressed).expect("Failed to decompress DXT5 RGB");
+                decompress_lzma(dxt5_rgb_compressed).map_err(|_| make_error_3679(activation))?;
 
             // 'COMPRESSED_ALPHA' images are encoded in a very strange way. The LZMA-compressed DXT1/DXT5
             // sections just hold the DXT lookup table block. The associated values for each block
             // are stored in JPEG-XR images, which are optionally compressed
             check_size(
+                activation,
                 orig_jpegxr_alpha,
                 atf_texture.width / 4,
                 atf_texture.height / 2,
-            );
-            assert!(
-                jpegxr::is_gray8(orig_jpegxr_alpha).expect("Failed to parse JPEG-XR image"),
-                "Unexpected JPEG-XR alpha format"
-            );
+            )?;
+            if !jpegxr::is_gray8(orig_jpegxr_alpha).map_err(|_| make_error_3679(activation))? {
+                return Err(make_error_3679(activation));
+            }
             let jpegxr_alpha = jpegxr::decode_rgba8(orig_jpegxr_alpha)
-                .expect("Failed to decode JPEG-XR image")
+                .map_err(|_| make_error_3679(activation))?
                 .data;
 
             check_size(
+                activation,
                 orig_jpegxr_bgr,
                 atf_texture.width / 4,
                 atf_texture.height / 2,
-            );
+            )?;
             let jpegxr_bgr = jpegxr::decode_rgb565(orig_jpegxr_bgr)
-                .expect("Failed to decode JPEG-XR image")
+                .map_err(|_| make_error_3679(activation))?
                 .data;
 
             let mut reconstructed_dxt = vec![];
 
-            assert_eq!(dxt1_alpha.len() / 6, dxt5_rgb.len() / 4, "Bad DXT data");
-            assert_eq!(
-                jpegxr_alpha.len() / 8,
-                jpegxr_bgr.len() / 4,
-                "Bad JPEG-XR data"
-            );
-
-            assert_eq!(
-                dxt1_alpha.len() / 6,
-                jpegxr_alpha.len() / 8,
-                "Dxt data doesn't match jpegxr data"
-            );
+            if dxt1_alpha.len() / 6 != dxt5_rgb.len() / 4
+                || jpegxr_alpha.len() / 8 != jpegxr_bgr.len() / 4
+                || dxt1_alpha.len() / 6 != jpegxr_alpha.len() / 8
+            {
+                return Err(make_error_3679(activation));
+            }
 
             let second_half = ((atf_texture.width / 4) * (atf_texture.height / 4)) as usize;
+            let block_count = dxt1_alpha.len() / 6;
+
+            // The relationships above only relate the section lengths to each
+            // other. The reconstruction loop also reads the second half of
+            // each JPEG-XR image, at offsets derived from the ATF header
+            // dimensions, so check that those reads stay in bounds too.
+            if jpegxr_alpha.len() < (second_half + block_count) * 4
+                || jpegxr_bgr.len() < (second_half + block_count) * 2
+            {
+                return Err(make_error_3679(activation));
+            }
 
             // The two values for each pixels are split across the upper and lower halves of the image.
             // See https://github.com/adobe/dds2atf/blob/cbc479be2e77daa273306161af571f8255aec78d/pvr2atfcore.cpp#L884
-            for i in 0..(dxt1_alpha.len() / 6) {
+            for i in 0..block_count {
                 let alpha_lookup_table = &dxt1_alpha[i * 6..(i + 1) * 6];
                 let jpegxr_alpha_first = &jpegxr_alpha[i * 4..(i + 1) * 4];
                 // Each pixel is 4 bytes (RGBA), so multiply the pixel index by 4
@@ -157,13 +180,20 @@ pub fn do_compressed_upload<'gc>(
     Ok(())
 }
 
-/// Asserts that a JPEG-XR image's header dimensions match the ones from the ATF
+/// Checks that a JPEG-XR image's header dimensions match the ones from the ATF
 /// header. Called before decoding, so a bogus header can't make us decode a
 /// huge image just to reject it afterwards.
-fn check_size(data: &[u8], atf_width: u32, atf_height: u32) {
-    let (width, height) = jpegxr::dimensions(data).expect("Failed to parse JPEG-XR image");
-    assert_eq!(width, atf_width, "Mismatched JPEG-XR width");
-    assert_eq!(height, atf_height, "Mismatched JPEG-XR height");
+fn check_size<'gc>(
+    activation: &mut Activation<'_, 'gc>,
+    data: &[u8],
+    atf_width: u32,
+    atf_height: u32,
+) -> Result<(), Error<'gc>> {
+    let (width, height) = jpegxr::dimensions(data).map_err(|_| make_error_3679(activation))?;
+    if width != atf_width || height != atf_height {
+        return Err(make_error_3679(activation));
+    }
+    Ok(())
 }
 
 /// Decompresses LZMA data from an ATF file, whose header doesn't store the
