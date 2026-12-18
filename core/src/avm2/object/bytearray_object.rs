@@ -107,7 +107,8 @@ impl<'gc> ByteArrayObject<'gc> {
         self.0
             .storage
             .borrow_mut()
-            .set(index.as_usize(), coerced_value as u8);
+            .set(index.as_usize(), coerced_value as u8)
+            .map_err(|e| e.to_avm(activation))?;
 
         Ok(())
     }
