@@ -488,11 +488,18 @@ pub fn deserialize_value_impl<'gc>(
 
             obj
         }
-        AmfValue::Date { data, .. } => activation
-            .avm2()
-            .classes()
-            .date
-            .construct(activation, &[data.time.into()])?,
+        AmfValue::Date { id, data } => {
+            let date = activation
+                .avm2()
+                .classes()
+                .date
+                .construct(activation, &[data.time.into()])?;
+            // Register the Date in the object map, like the container
+            // branches above, so that later references to it resolve
+            // instead of deserializing as undefined.
+            object_map.insert(*id, date.as_object().unwrap());
+            date
+        }
         AmfValue::XML { value: content, .. } => activation.avm2().classes().xml.construct(
             activation,
             &[Value::String(AvmString::new_utf8(activation.gc(), content))],
