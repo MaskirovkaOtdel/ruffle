@@ -22,7 +22,11 @@ pub fn describe_type_json<'gc>(
     _this: Value<'gc>,
     args: FunctionArgs<'_, 'gc>,
 ) -> Result<Value<'gc>, Error<'gc>> {
-    let flags = DescribeTypeFlags::from_bits(args.get_u32(1)).expect("Invalid flags!");
+    // The flags come straight from script (`flash.utils.describeType` passes
+    // its `flags` argument through), and Flash treats them as a mask of
+    // independent booleans: unknown bits are ignored, not an error. Truncate
+    // instead of panicking on any bit we do not define.
+    let flags = DescribeTypeFlags::from_bits_truncate(args.get_u32(1));
 
     let value = args.get_value(0);
     let class_def = instance_class_describe_type(activation, value);
