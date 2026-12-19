@@ -2,3 +2,6 @@ Repeated Array reference: true
 Repeated Vector reference: true
 Repeated Dictionary reference: true
 Shared child reference: true
+Repeated Date reference: true
+Repeated Date value: 1234567890
+Shared Date in repeated object: true
