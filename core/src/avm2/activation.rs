@@ -1231,6 +1231,23 @@ impl<'a, 'gc> Activation<'a, 'gc> {
 
                         return Ok(());
                     }
+
+                    // avmplus accepts a numeric `u32::MAX` as an index into
+                    // a Vector (unlike the string "4294967295", which is not
+                    // an index - see `VectorObject::get_property_local`), so
+                    // handle it here, before the slow path stringifies the
+                    // name and loses the distinction.
+                    if let Value::Number(num) = name_value
+                        && num == u32::MAX as f64
+                        && let Some(vector) = object.as_vector_object()
+                    {
+                        let _ = self.pop_stack();
+                        let _ = self.pop_stack();
+                        let value = vector.storage().get(u32::MAX as usize, self)?;
+                        self.push_stack(value);
+
+                        return Ok(());
+                    }
                 }
                 Value::Object(name_object) => {
                     if let Some(dictionary) = object.as_dictionary_object() {
@@ -1334,6 +1351,20 @@ impl<'a, 'gc> Activation<'a, 'gc> {
                         let _ = self.pop_stack();
 
                         return result;
+                    }
+
+                    // See `op_get_property_fast`: a numeric `u32::MAX` is
+                    // an index into a Vector, even though the string
+                    // "4294967295" is not.
+                    if let Value::Number(num) = name_value
+                        && num == u32::MAX as f64
+                        && let Some(vector) = object.as_vector_object()
+                    {
+                        let _ = self.pop_stack();
+                        let _ = self.pop_stack();
+                        let _ = self.pop_stack();
+
+                        return vector.set_element(self, u32::MAX as usize, value);
                     }
                 }
                 Value::Object(name_object) => {

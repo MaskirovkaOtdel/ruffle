@@ -143,7 +143,7 @@ impl<'gc> VectorObject<'gc> {
         }
     }
 
-    fn set_element(
+    pub fn set_element(
         self,
         activation: &mut Activation<'_, 'gc>,
         index: usize,
@@ -190,7 +190,11 @@ impl<'gc> TObject<'gc> for VectorObject<'gc> {
         {
             let u32_index = index as u32;
 
-            if u32_index as f64 == index {
+            // A name of "4294967295" (`u32::MAX`) is not an index: avmplus
+            // only treats strings that parse to at most `u32::MAX - 1` as
+            // indices (see `ArrayIndex::from_wstr`), so this value takes the
+            // not-an-index error path instead of the storage access below.
+            if u32_index as f64 == index && u32_index != u32::MAX {
                 return self.0.vector.borrow().get(u32_index as usize, activation);
             } else if let Some(error) = self.fail_read_error(activation, name, index) {
                 return Err(error);
@@ -249,7 +253,9 @@ impl<'gc> TObject<'gc> for VectorObject<'gc> {
         {
             let u32_index = index as u32;
 
-            if u32_index as f64 == index {
+            // See `get_property_local`: "4294967295" (`u32::MAX`) is not an
+            // index when it arrives as a string name.
+            if u32_index as f64 == index && u32_index != u32::MAX {
                 return self.set_element(activation, u32_index as usize, value);
             } else {
                 return Err(self.fail_write_error(activation, name, index));
