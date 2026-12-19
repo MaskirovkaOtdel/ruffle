@@ -1532,10 +1532,21 @@ pub trait TDisplayObject<'gc>:
             if display_object.as_stage().is_some() {
                 break;
             }
-            if let Some(rect) = display_object.scroll_rect() {
+            if let Some(rect) = display_object.scroll_rect()
+                && (rect.x_min != Twips::ZERO || rect.y_min != Twips::ZERO)
+            {
                 matrix = Matrix::translate(-rect.x_min, -rect.y_min) * matrix;
             }
-            matrix = display_object.base().matrix() * matrix;
+            // Skip identity matrices instead of multiplying by them: the
+            // multiply is exact for finite values either way, but its cross
+            // terms (`0.0 * NaN`) would let a NaN or infinite component of
+            // `matrix` contaminate the components it does not belong to.
+            // Flash keeps those components separate, e.g. a pure scale with
+            // one NaN axis still transforms the other axis normally.
+            let parent_matrix = display_object.base().matrix();
+            if parent_matrix != Matrix::IDENTITY {
+                matrix = parent_matrix * matrix;
+            }
             node = display_object.parent();
         }
         matrix
@@ -1543,11 +1554,16 @@ pub trait TDisplayObject<'gc>:
 
     /// Returns the matrix for transforming from this object's local space to global stage space.
     fn local_to_global_matrix(self) -> Matrix {
-        let mut matrix = Matrix::IDENTITY;
-        if let Some(rect) = self.scroll_rect() {
-            matrix = Matrix::translate(-rect.x_min, -rect.y_min) * matrix;
+        let matrix = self.local_to_global_matrix_without_own_scroll_rect();
+        // As above, do not multiply by the scroll-rect translation when it
+        // is the identity, so non-finite components stay uncontaminated.
+        if let Some(rect) = self.scroll_rect()
+            && (rect.x_min != Twips::ZERO || rect.y_min != Twips::ZERO)
+        {
+            matrix * Matrix::translate(-rect.x_min, -rect.y_min)
+        } else {
+            matrix
         }
-        self.local_to_global_matrix_without_own_scroll_rect() * matrix
     }
 
     /// Returns the matrix for transforming from global stage to this object's local space.
