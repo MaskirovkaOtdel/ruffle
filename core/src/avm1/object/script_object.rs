@@ -98,6 +98,16 @@ struct ObjectData<'gc> {
     properties: PropertyMap<'gc, Property<'gc>>,
     interfaces: Option<Vec<Object<'gc>>>,
     watchers: PropertyMap<'gc, Watcher<'gc>>,
+    /// Properties whose watcher, getter or setter is currently running on
+    /// this object.
+    ///
+    /// In SWF6 and below, Flash Player does not re-enter a property's
+    /// callbacks: while one of them is running, nested accesses to the same
+    /// property bypass the watcher, getter and setter and operate on the
+    /// property's stored value directly. This is only populated when
+    /// running SWF6 and below; later versions recurse until the property
+    /// recursion limit is reached instead.
+    callback_properties: Vec<AvmString<'gc>>,
 }
 
 impl fmt::Debug for Object<'_> {
@@ -137,6 +147,7 @@ impl<'gc> Object<'gc> {
                 properties: PropertyMap::new(),
                 interfaces: None,
                 watchers: PropertyMap::new(),
+                callback_properties: Vec::new(),
             }),
         ));
         if let Some(proto) = proto {
@@ -159,6 +170,7 @@ impl<'gc> Object<'gc> {
                 properties: PropertyMap::new(),
                 interfaces: None,
                 watchers: PropertyMap::new(),
+                callback_properties: Vec::new(),
             }),
         ))
     }
@@ -303,9 +315,15 @@ impl<'gc> Object<'gc> {
             .get(name, activation.is_case_sensitive())
             .map_or((0, None), |v| (v.id(), v.setter()));
 
+        // In SWF6 and below, a property's callbacks do not re-enter: if
+        // this property's watcher, getter or setter is already running,
+        // the setter is skipped and the value is stored directly.
         if let Some(setter) = setter
             && let Some(exec) = setter.as_function()
-            && let Err(Error::ThrownValue(e)) = exec.exec(
+            && !self.is_property_in_callback(activation, name)
+        {
+            self.start_property_callback(activation, name);
+            let result = exec.exec(
                 ExecutionName::Static("[Setter]"),
                 activation,
                 this.into(),
@@ -313,9 +331,11 @@ impl<'gc> Object<'gc> {
                 &[value],
                 ExecutionReason::PropertyCall { property_id },
                 setter,
-            )
-        {
-            return Err(Error::ThrownValue(e));
+            );
+            self.end_property_callback(activation, name);
+            if let Err(Error::ThrownValue(e)) = result {
+                return Err(Error::ThrownValue(e));
+            }
         }
 
         match self
@@ -384,6 +404,54 @@ impl<'gc> Object<'gc> {
         }
     }
 
+    /// Whether accesses to the given property should bypass its watcher,
+    /// getter and setter, because one of those callbacks is already running
+    /// for it on this object.
+    ///
+    /// This only happens in SWF6 and below; see `callback_properties` on
+    /// `ObjectData`.
+    fn is_property_in_callback(
+        self,
+        activation: &Activation<'_, 'gc>,
+        name: AvmString<'gc>,
+    ) -> bool {
+        activation.swf_version() < 7
+            && self
+                .0
+                .borrow()
+                .callback_properties
+                .iter()
+                .any(|property| property.eq_ignore_case(name.as_ref()))
+    }
+
+    /// Mark the given property as having a callback running on this object,
+    /// so that nested accesses to it bypass its callbacks.
+    ///
+    /// This is only tracked in SWF6 and below; see `callback_properties` on
+    /// `ObjectData`.
+    fn start_property_callback(self, activation: &mut Activation<'_, 'gc>, name: AvmString<'gc>) {
+        if activation.swf_version() < 7 {
+            self.0
+                .borrow_mut(activation.gc())
+                .callback_properties
+                .push(name);
+        }
+    }
+
+    /// Remove a mark placed by `start_property_callback`.
+    fn end_property_callback(self, activation: &mut Activation<'_, 'gc>, name: AvmString<'gc>) {
+        if activation.swf_version() < 7 {
+            let mut data = self.0.borrow_mut(activation.gc());
+            if let Some(index) = data
+                .callback_properties
+                .iter()
+                .rposition(|property| property.eq_ignore_case(name.as_ref()))
+            {
+                data.callback_properties.remove(index);
+            }
+        }
+    }
+
     /// Call a property getter defined on this object.
     ///
     /// Returns the value returned by the getter if the getter was present and
@@ -410,7 +478,16 @@ impl<'gc> Object<'gc> {
         if let Some(getter) = getter
             && let Some(exec) = getter.as_function()
         {
-            Ok(Some(exec.exec(
+            // In SWF6 and below, a property's callbacks do not re-enter:
+            // reading a property whose watcher, getter or setter is
+            // already running resolves to its stored value instead of
+            // calling the getter again.
+            if self.is_property_in_callback(activation, name) {
+                return Ok(None);
+            }
+
+            self.start_property_callback(activation, name);
+            let result = exec.exec(
                 ExecutionName::Static("[Getter]"),
                 activation,
                 this,
@@ -418,7 +495,9 @@ impl<'gc> Object<'gc> {
                 &[],
                 ExecutionReason::PropertyCall { property_id },
                 getter,
-            )?))
+            );
+            self.end_property_callback(activation, name);
+            Ok(Some(result?))
         } else {
             Ok(None)
         }
@@ -451,7 +530,16 @@ impl<'gc> Object<'gc> {
         if let Some(setter) = setter
             && let Some(exec) = setter.as_function()
         {
-            Ok(Some(exec.exec(
+            // In SWF6 and below, a property's callbacks do not re-enter:
+            // writing a property whose watcher, getter or setter is
+            // already running stores the value instead of calling the
+            // setter again.
+            if self.is_property_in_callback(activation, name) {
+                return Ok(None);
+            }
+
+            self.start_property_callback(activation, name);
+            let result = exec.exec(
                 ExecutionName::Static("[Setter]"),
                 activation,
                 this,
@@ -459,7 +547,9 @@ impl<'gc> Object<'gc> {
                 &[value],
                 ExecutionReason::PropertyCall { property_id },
                 setter,
-            )?))
+            );
+            self.end_property_callback(activation, name);
+            Ok(Some(result?))
         } else {
             Ok(None)
         }
@@ -549,6 +639,28 @@ impl<'gc> Object<'gc> {
             Entry::Occupied(mut entry) => entry.get_mut().set_virtual(getter, setter),
             Entry::Vacant(entry) => entry.insert(Property::new_virtual(getter, setter, attributes)),
         }
+
+        // Flash Player notifies the property's watcher, if it has one,
+        // when the property is made virtual: the watcher is called with
+        // the property's stored value as the old value and `undefined` as
+        // the new value (this happens even if the property did not exist
+        // before, in which case the old value is `undefined`), and the
+        // value it returns becomes the property's stored value. The new
+        // getter and setter are not called by this.
+        let has_watcher = self
+            .0
+            .borrow()
+            .watchers
+            .contains_key(name, activation.is_case_sensitive());
+        if has_watcher {
+            let mut value = Value::Undefined;
+            if self
+                .call_watcher(activation, name, &mut value, self)
+                .is_ok()
+            {
+                let _ = self.set_data(name, value, activation);
+            }
+        }
     }
 
     /// Calls the 'watcher' of a given property, if it exists.
@@ -585,8 +697,19 @@ impl<'gc> Object<'gc> {
             .cloned();
 
         if let Some(watcher) = watcher {
+            // In SWF6 and below, a property's callbacks do not re-enter:
+            // a set made while the property's watcher, getter or setter
+            // is already running does not call the watcher again, and the
+            // value is stored directly.
+            if self.is_property_in_callback(activation, name) {
+                return result;
+            }
+
             let old_value = self.get_stored(name, activation)?;
-            match watcher.call(activation, property_id, name, old_value, *value, this) {
+            self.start_property_callback(activation, name);
+            let call_result = watcher.call(activation, property_id, name, old_value, *value, this);
+            self.end_property_callback(activation, name);
+            match call_result {
                 Ok(v) => *value = v,
                 Err(e @ Error::ThrownValue(_)) => {
                     // The watcher sets undefined when throwing.
@@ -636,6 +759,12 @@ impl<'gc> Object<'gc> {
         //`super` cannot have properties defined on it
         // TODO(moulins): can this special case be removed? `super` can never have watched properties.
         if self.as_super_object().is_some() {
+            return false;
+        }
+
+        // Flash Player does not remove watchers from virtual properties:
+        // `unwatch` reports failure and the watcher keeps firing.
+        if self.has_own_virtual(activation, name) {
             return false;
         }
 
