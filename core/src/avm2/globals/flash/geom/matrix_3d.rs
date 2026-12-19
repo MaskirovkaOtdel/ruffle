@@ -738,12 +738,17 @@ pub fn recompose<'gc>(
         // as the roundtrip in the 'matrix3d_compose' test shows), while
         // still rejecting clearly non-unit values. The comparison is
         // written so that non-finite lengths (NaN or infinite squared
-        // lengths) are rejected as well.
+        // lengths) are rejected as well: a NaN deviation is unordered,
+        // so it matches neither 'Less' nor 'Equal' below.
         let length_squared = rotation_x * rotation_x
             + rotation_y * rotation_y
             + rotation_z * rotation_z
             + rotation_w * rotation_w;
-        if !((length_squared - 1.0).abs() <= 1e-3) {
+        let is_unit_length = matches!(
+            (length_squared - 1.0).abs().partial_cmp(&1e-3),
+            Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+        );
+        if !is_unit_length {
             return Err(make_error_2004(activation, Error2004Type::ArgumentError));
         }
     }
