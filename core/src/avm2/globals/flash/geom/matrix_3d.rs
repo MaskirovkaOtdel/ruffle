@@ -5,7 +5,6 @@ use crate::avm2::object::{Matrix3DObject, VectorObject};
 use crate::avm2::parameters::ParametersExt;
 use crate::avm2::vector::VectorStorage;
 use crate::avm2::{Activation, Avm2StrRepresentable as _, Error, Object, TObject as _, Value};
-use crate::avm2_stub_method;
 use num_traits::Zero;
 use ruffle_macros::Avm2Enum;
 use ruffle_render::matrix3d::Matrix3D;
@@ -272,19 +271,33 @@ pub fn append_rotation<'gc>(
 
     let ccos = 1.0 - cos;
 
+    // A zero axis has no direction to normalise. Flash behaves as if the
+    // rotation part collapsed to `cos * I` in that case (so a 0-degree
+    // rotation is the identity), rather than the zeroed diagonal the
+    // general formula produces from `x2 = y2 = z2 = 0`.
+    let (diag_x, diag_y, diag_z) = if ls == 0.0 {
+        (cos, cos, cos)
+    } else {
+        (
+            x2 + (y2 + z2) * cos,
+            y2 + (x2 + z2) * cos,
+            z2 + (x2 + y2) * cos,
+        )
+    };
+
     #[rustfmt::skip]
     let m: RawData = [
-        x2 + (y2 + z2) * cos,
+        diag_x,
         x * y * ccos + z * sin,
         x * z * ccos - y * sin,
         0.0,
         x * y * ccos - z * sin,
-        y2 + (x2 + z2) * cos,
+        diag_y,
         y * z * ccos + x * sin,
         0.0,
         x * z * ccos + y * sin,
         y * z * ccos - x * sin,
-        z2 + (x2 + y2) * cos,
+        diag_z,
         0.0,
         (tx * (y2 + z2) - x * (ty * y + tz * z)) * ccos + (ty * z - tz * y) * sin,
         (ty * (x2 + z2) - y * (tx * x + tz * z)) * ccos + (tz * x - tx * z) * sin,
@@ -704,17 +717,6 @@ pub fn recompose<'gc>(
         return Err(make_error_2187(activation, orientation));
     };
 
-    if orientation == Orientation3D::Quaternion {
-        // Flash rejects quaternions that aren't unit ones with an
-        // ArgumentError, which we don't reproduce yet.
-        avm2_stub_method!(
-            activation,
-            "flash.geom.Matrix3D",
-            "recompose",
-            "Orientation3D.QUATERNION"
-        );
-    }
-
     // A null component makes 'recompose' fail, leaving the matrix untouched.
     let (Some(translation), Some(rotation), Some(scale)) = (
         read_vector3d_value(components.get_optional(0)),
@@ -727,6 +729,29 @@ pub fn recompose<'gc>(
     let [translation_x, translation_y, translation_z, _] = translation.map(|f| f as f32);
     let [rotation_x, rotation_y, rotation_z, rotation_w] = rotation;
     let [scale_x, scale_y, scale_z, _] = scale.map(|f| f as f32);
+
+    if orientation == Orientation3D::Quaternion {
+        // Flash only accepts unit quaternions here: any other rotation is
+        // rejected with an ArgumentError before the matrix is touched.
+        // The tolerance has to cover the quaternions produced by
+        // 'decompose' itself (whose squared length can be off by ~1e-4,
+        // as the roundtrip in the 'matrix3d_compose' test shows), while
+        // still rejecting clearly non-unit values. The comparison is
+        // written so that non-finite lengths (NaN or infinite squared
+        // lengths) are rejected as well: a NaN deviation is unordered,
+        // so it matches neither 'Less' nor 'Equal' below.
+        let length_squared = rotation_x * rotation_x
+            + rotation_y * rotation_y
+            + rotation_z * rotation_z
+            + rotation_w * rotation_w;
+        let is_unit_length = matches!(
+            (length_squared - 1.0).abs().partial_cmp(&1e-3),
+            Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+        );
+        if !is_unit_length {
+            return Err(make_error_2004(activation, Error2004Type::ArgumentError));
+        }
+    }
 
     let mut rotation_matrix = [0.0; 16];
     match orientation {
