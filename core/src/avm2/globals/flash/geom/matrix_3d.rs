@@ -286,13 +286,35 @@ pub fn append_rotation<'gc>(
         y * z * ccos - x * sin,
         z2 + (x2 + y2) * cos,
         0.0,
-        (tx * (y2 + z2) - x * (ty * y + tz * z)) * ccos + (ty * z - tz * y) * sin,
-        (ty * (x2 + z2) - y * (tx * x + tz * z)) * ccos + (tz * x - tx * z) * sin,
-        (tz * (x2 + y2) - z * (tx * x + ty * y)) * ccos + (tx * y - ty * x) * sin,
+        0.0,
+        0.0,
+        0.0,
         1.0,
     ].map(|f| f as f32);
 
-    let result = Matrix3D { raw_data: m }.multiply(&this.matrix_ref());
+    let rotation = Matrix3D { raw_data: m };
+    let rotation = if pivot_point.is_some() {
+        // Flash applies the pivot by composing the rotation with
+        // translations to and from the pivot point, `T(p) * R * T(-p)`,
+        // using full matrix multiplication - not by folding the pivot into
+        // a closed-form translation column with a hardcoded affine last
+        // row. The distinction is observable with a non-finite pivot: the
+        // multiplications propagate the NaN into the last row through
+        // `0 * NaN` terms (first into the composed matrix's last element,
+        // then into the whole last row when it is multiplied by `this`),
+        // where the closed form would keep the last row `0, 0, 0, 1`.
+        Matrix3D::translate(tx as f32, ty as f32, tz as f32)
+            .multiply(&rotation)
+            .multiply(&Matrix3D::translate(
+                -(tx as f32),
+                -(ty as f32),
+                -(tz as f32),
+            ))
+    } else {
+        rotation
+    };
+
+    let result = rotation.multiply(&this.matrix_ref());
     this.replace_matrix(result);
 
     Ok(Value::Undefined)
