@@ -1,6 +1,6 @@
 use crate::avm2::Activation;
 use crate::avm2::Error;
-use crate::avm2::error::{Error2006Type, make_error_2006, make_error_2030};
+use crate::avm2::error::{Error2006Type, make_error_1000, make_error_2006, make_error_2030};
 use crate::context::UpdateContext;
 use flate2::Compression;
 use flate2::read::*;
@@ -30,10 +30,20 @@ pub enum CompressionAlgorithm {
     Lzma,
 }
 
+/// The maximum length a `ByteArray` can be grown to by script, in bytes.
+///
+/// Flash Player fails a growth request it cannot satisfy with a catchable
+/// `MemoryError` (#1000). Without a limit, a script asking for a
+/// multi-gigabyte length would instead abort the whole player when the
+/// allocation fails, so growth is capped at a generous fixed size and
+/// requests beyond it report the same catchable error.
+const MAX_GROWABLE_LENGTH: usize = 1024 * 1024 * 1024;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ByteArrayError {
     EndOfFile,
     IndexOutOfBounds,
+    OutOfMemory,
 }
 
 impl ByteArrayError {
@@ -44,6 +54,7 @@ impl ByteArrayError {
             ByteArrayError::IndexOutOfBounds => {
                 make_error_2006(activation, Error2006Type::RangeError)
             }
+            ByteArrayError::OutOfMemory => make_error_1000(activation),
         }
     }
 }
@@ -147,7 +158,7 @@ impl ByteArrayStorage {
         // We know this is safe as we've already checked it's u32::MAX or lower
         let new_len = offset + buf.len();
         if self.len() < new_len {
-            self.set_length(new_len);
+            self.set_length(new_len)?;
         }
         self.bytes
             .get_mut(offset..new_len)
@@ -189,7 +200,7 @@ impl ByteArrayStorage {
         // We know this is safe as we've already checked it's u32::MAX or lower
         let new_len = offset + amnt;
         if self.len() < new_len {
-            self.set_length(new_len);
+            self.set_length(new_len)?;
         }
 
         self.bytes.copy_within(start..end, offset);
@@ -287,22 +298,32 @@ impl ByteArrayStorage {
         self.bytes.shrink_to_fit()
     }
 
-    #[inline]
-    pub fn set_length(&mut self, new_len: usize) {
+    pub fn set_length(&mut self, new_len: usize) -> Result<(), ByteArrayError> {
+        if new_len > MAX_GROWABLE_LENGTH && new_len > self.len() {
+            return Err(ByteArrayError::OutOfMemory);
+        }
+
         self.bytes.resize(new_len, 0);
         self.position.set(self.position().min(new_len));
+        Ok(())
     }
 
     pub fn get(&self, pos: usize) -> Option<u8> {
         self.bytes.get(pos).copied()
     }
 
-    pub fn set(&mut self, item: usize, value: u8) {
+    pub fn set(&mut self, item: usize, value: u8) -> Result<(), ByteArrayError> {
         if self.len() < (item + 1) {
-            self.bytes.resize(item + 1, 0)
+            let new_len = item.checked_add(1).ok_or(ByteArrayError::OutOfMemory)?;
+            if new_len > MAX_GROWABLE_LENGTH {
+                return Err(ByteArrayError::OutOfMemory);
+            }
+
+            self.bytes.resize(new_len, 0)
         }
 
         *self.bytes.get_mut(item).unwrap() = value;
+        Ok(())
     }
 
     /// Swap all data stored in this bytearray with the passed `Vec<u8>`. This
@@ -467,3 +488,45 @@ macro_rules! impl_read{
 
 impl_write!(write_float f32, write_double f64, write_int i32, write_unsigned_int u32, write_short i16, write_unsigned_short u16);
 impl_read!(read_float read_float_at 4; f32, read_double read_double_at 8; f64, read_int read_int_at 4; i32, read_unsigned_int read_unsigned_int_at 4; u32, read_short read_short_at 2; i16, read_unsigned_short read_unsigned_short_at 2; u16, read_byte read_byte_at 1; i8, read_unsigned_byte read_unsigned_byte_at 1; u8);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn empty_storage() -> ByteArrayStorage {
+        ByteArrayStorage {
+            bytes: Vec::new(),
+            position: Cell::new(0),
+            endian: Endian::Big,
+            object_encoding: ObjectEncoding::Amf3,
+        }
+    }
+
+    #[test]
+    fn length_growth_is_capped() {
+        let mut storage = empty_storage();
+
+        assert_eq!(storage.set_length(1024), Ok(()));
+        assert_eq!(storage.len(), 1024);
+
+        // Flash Player answers this with a catchable error #1000 instead of
+        // attempting a 4 GiB allocation; the length must be left unchanged.
+        assert_eq!(
+            storage.set_length(u32::MAX as usize),
+            Err(ByteArrayError::OutOfMemory)
+        );
+        assert_eq!(storage.len(), 1024);
+
+        // The same applies to growing through index assignment.
+        assert_eq!(
+            storage.set(u32::MAX as usize - 1, 1),
+            Err(ByteArrayError::OutOfMemory)
+        );
+        assert_eq!(storage.len(), 1024);
+
+        // In-range writes still work afterwards.
+        assert_eq!(storage.set(1024, 7), Ok(()));
+        assert_eq!(storage.len(), 1025);
+        assert_eq!(storage.get(1024), Some(7));
+    }
+}

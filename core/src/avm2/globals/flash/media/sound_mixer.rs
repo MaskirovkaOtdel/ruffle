@@ -164,7 +164,9 @@ pub fn compute_spectrum<'gc>(
     // without FFT). They simply use the first 256 values without repetition.
     let repeats = (stretch - 1).max(1);
 
-    bytearray.set_length(256 * 2 * 4);
+    bytearray
+        .set_length(256 * 2 * 4)
+        .map_err(|e| e.to_avm(activation))?;
     bytearray.set_position(0);
     // Writing out the left channel values.
     'outer: for sample in &hist[..256] {

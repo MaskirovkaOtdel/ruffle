@@ -26,7 +26,9 @@ pub fn generate_random_bytes<'gc>(
         .unwrap();
 
     let mut ba_write = ba.as_bytearray_mut().unwrap();
-    ba_write.set_length(length as usize);
+    ba_write
+        .set_length(length as usize)
+        .map_err(|e| e.to_avm(activation))?;
 
     let mut rng = SysRng {};
 

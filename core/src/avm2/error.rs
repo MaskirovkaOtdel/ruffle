@@ -271,6 +271,8 @@ pub fn make_unknown_ns_error<'gc>(
     })
 }
 
+make_error_fn!(make_error_1000, 1000, error);
+
 #[inline(never)]
 #[cold]
 pub fn make_error_1001<'gc>(
