@@ -11,8 +11,8 @@ appendRotation 0 degrees, non-unit axis: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
 appendRotation 0 degrees, NaN axis: NaN,NaN,NaN,0,NaN,NaN,NaN,0,NaN,NaN,NaN,0,NaN,NaN,NaN,1
 appendRotation 0 degrees, infinite axis: NaN,NaN,NaN,0,NaN,NaN,NaN,0,NaN,NaN,NaN,0,NaN,NaN,NaN,1
 appendRotation -0 degrees, x axis: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
-appendRotation zero axis, 0 degrees: 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1
-appendRotation zero axis, 180 degrees: 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1
+appendRotation zero axis, 0 degrees: 1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1
+appendRotation zero axis, 180 degrees: -1,0,0,0,0,-1,0,0,0,0,-1,0,0,0,0,1
 appendRotation NaN degrees, unit axis: NaN,NaN,NaN,0,NaN,NaN,NaN,0,NaN,NaN,NaN,0,NaN,NaN,NaN,1
 appendRotation NaN degrees, zero axis: NaN,NaN,NaN,0,NaN,NaN,NaN,0,NaN,NaN,NaN,0,NaN,NaN,NaN,1
 appendRotation infinite degrees, unit axis: NaN,NaN,NaN,0,NaN,NaN,NaN,0,NaN,NaN,NaN,0,NaN,NaN,NaN,1
