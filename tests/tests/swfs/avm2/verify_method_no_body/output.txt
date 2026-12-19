@@ -1,0 +1,2 @@
+VerifyError: Error #1001: The method global/foo() is not implemented.
+	at global$init()
