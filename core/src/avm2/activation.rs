@@ -1124,8 +1124,12 @@ impl<'a, 'gc> Activation<'a, 'gc> {
 
         let superclass_object = method.default_superclass_object();
 
-        // TODO: Use the correct scope
-        let scope = self.create_scopechain();
+        // Like the superclass object above, the scope used here is the one
+        // captured by the first ClassObject this method was used in, rather
+        // than the scope of the caller.
+        let scope = method
+            .default_scope()
+            .unwrap_or_else(|| self.create_scopechain());
 
         let function =
             FunctionObject::from_method(self.context, method, scope, None, superclass_object);

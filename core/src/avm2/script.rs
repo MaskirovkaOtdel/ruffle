@@ -627,12 +627,12 @@ impl<'gc> Script<'gc> {
 
         // Script initializers are always run in "interpreter mode"
         let script_init_assoc =
-            MethodAssociation::classbound(global_class, Some(object_class), true);
+            MethodAssociation::classbound(global_class, Some(object_class), Some(scope), true);
         init_method.associate(activation, script_init_assoc)?;
 
         // Associate all the methods on the script
         let script_method_assoc =
-            MethodAssociation::classbound(global_class, Some(object_class), false);
+            MethodAssociation::classbound(global_class, Some(object_class), Some(scope), false);
         global_class.bind_methods(activation, script_method_assoc)?;
 
         Ok(ScriptObject::custom_object(

@@ -314,26 +314,27 @@ impl<'gc> ClassObject<'gc> {
         let superclass_object = self.superclass_object();
 
         // Bind all the methods that are declared on the i_class and c_class
+        let class_scope = Some(self.class_scope());
         i_class.bind_methods(
             activation,
-            MethodAssociation::classbound(i_class, superclass_object, false),
+            MethodAssociation::classbound(i_class, superclass_object, class_scope, false),
         )?;
         c_class.bind_methods(
             activation,
-            MethodAssociation::classbound(c_class, Some(class_class), false),
+            MethodAssociation::classbound(c_class, Some(class_class), class_scope, false),
         )?;
 
         // Bind the instance initializer
         instance_init.associate(
             activation,
-            MethodAssociation::classbound(i_class, superclass_object, false),
+            MethodAssociation::classbound(i_class, superclass_object, class_scope, false),
         )?;
 
         // The class initializer (but not the instance initializer) is always
         // in "interpreter mode"
         class_init.associate(
             activation,
-            MethodAssociation::classbound(c_class, Some(class_class), true),
+            MethodAssociation::classbound(c_class, Some(class_class), class_scope, true),
         )?;
 
         Ok(())

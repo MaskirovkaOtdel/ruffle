@@ -8,6 +8,7 @@ use crate::avm2::error::{
 };
 use crate::avm2::function::FunctionArgs;
 use crate::avm2::object::{ClassObject, FunctionObject};
+use crate::avm2::scope::ScopeChain;
 use crate::avm2::script::TranslationUnit;
 use crate::avm2::value::{Value, ValueKey, abc_default_value};
 use crate::avm2::verify::VerifiedMethodInfo;
@@ -408,6 +409,14 @@ impl<'gc> Method<'gc> {
             .default_superclass_object()
     }
 
+    /// Get the scope used when this method is invoked using the `callstatic`
+    /// op.
+    pub fn default_scope(self) -> Option<ScopeChain<'gc>> {
+        self.method_association()
+            .expect("Association should be initialized")
+            .default_scope()
+    }
+
     /// Returns true if this method should be run in "interpreter mode". This
     /// method will panic if the method has not been associated yet.
     pub fn is_interpreted(self) -> bool {
@@ -504,7 +513,7 @@ pub enum MethodKind<'gc> {
 /// whether the method should be run in interpreter mode. The association is
 /// used to ensure that, for example, a SWF cannot use `newfunction` to create
 /// a freestanding function for a method that is also class-bound, as this would
-/// break the verifier/optimizer. TODO: Add the ScopeChain to this struct
+/// break the verifier/optimizer.
 #[derive(Clone, Collect, Copy)]
 #[collect(no_drop)]
 pub struct MethodAssociation<'gc> {
@@ -524,6 +533,17 @@ pub struct MethodAssociation<'gc> {
     /// rather than this "default" one.
     default_superclass_object: Option<ClassObject<'gc>>,
 
+    /// The scope of the first ClassObject that this method was used in.
+    /// One method can be used in multiple ClassObjects, as long as they are all
+    /// derived from the same Class. Using the `callstatic` op on such a method
+    /// will call the method using the scope of the first ClassObject that this
+    /// method was used in.
+    ///
+    /// NOTE: This field is specifically for supporting the `callstatic` op. All
+    /// other ways to call this method will use the "correct" scope for the
+    /// receiver, rather than this "default" one.
+    default_scope: Option<ScopeChain<'gc>>,
+
     /// Whether this method should be run in "interpreter mode" (as opposed to
     /// "JIT mode"). Most methods run in "JIT mode", except for class
     /// initializer and script initializer methods, which always run in
@@ -537,6 +557,7 @@ impl<'gc> MethodAssociation<'gc> {
             bound_class: None,
             // TODO seems like this should be `Object`?
             default_superclass_object: None,
+            default_scope: None,
             is_interpreted: false,
         }
     }
@@ -544,11 +565,13 @@ impl<'gc> MethodAssociation<'gc> {
     pub fn classbound(
         bound_class: Class<'gc>,
         default_superclass_object: Option<ClassObject<'gc>>,
+        default_scope: Option<ScopeChain<'gc>>,
         is_interpreted: bool,
     ) -> Self {
         Self {
             bound_class: Some(bound_class),
             default_superclass_object,
+            default_scope,
             is_interpreted,
         }
     }
@@ -559,6 +582,10 @@ impl<'gc> MethodAssociation<'gc> {
 
     pub fn default_superclass_object(self) -> Option<ClassObject<'gc>> {
         self.default_superclass_object
+    }
+
+    pub fn default_scope(self) -> Option<ScopeChain<'gc>> {
+        self.default_scope
     }
 
     pub fn is_interpreted(self) -> bool {
