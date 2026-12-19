@@ -1946,6 +1946,12 @@ impl<'gc> MovieClip<'gc> {
             old_object.place_frame() > frame || old_object.placed_by_avm2_script()
         } else {
             old_object.depth() < AVM_DEPTH_BIAS
+                // Timeline characters can be placed at depths at or above
+                // `AVM_DEPTH_BIAS`; the depth check alone would exempt them
+                // from rewind removal even when they were placed after the
+                // destination frame. Script-placed objects are exempt: they
+                // are not part of the timeline and survive rewinds.
+                || (old_object.place_frame() > frame && !old_object.placed_by_avm1_script())
         };
 
         if !is_candidate_for_removal && old_object.as_morph_shape().is_none() {
@@ -2004,8 +2010,14 @@ impl<'gc> MovieClip<'gc> {
             | DisplayObject::EditText(_)
             | DisplayObject::Bitmap(_)
             | DisplayObject::Video(_) => ratio_equals && id_equals && clip_depth_equals,
-            DisplayObject::MovieClip(_)
-            | DisplayObject::Stage(_)
+            // A MovieClip must also match the character id of the final
+            // placement: if a `PlaceObject` replace swapped the character at
+            // this depth, rewinding past the replacement has to recreate the
+            // original character instead of morphing the replacement.
+            // `Stage`, `LoaderDisplay` and `TextLine` are never placed by
+            // timeline tags, so they have no character id to compare.
+            DisplayObject::MovieClip(_) => ratio_equals && id_equals,
+            DisplayObject::Stage(_)
             | DisplayObject::LoaderDisplay(_)
             | DisplayObject::TextLine(_) => ratio_equals,
         }
