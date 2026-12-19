@@ -1220,7 +1220,9 @@ fn pixel_dissolve<'gc>(
 
     let num_pixels = match args.get(4) {
         Some(num_pixels) => num_pixels.coerce_to_i32(activation)?,
-        None => return Ok(0.into()),
+        // Flash Player returns -1 when `numPixels` is not supplied, like the
+        // other missing-argument cases above.
+        None => return Ok((-1).into()),
     };
 
     let fill_color = match args.get(5) {

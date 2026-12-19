@@ -2123,7 +2123,9 @@ pub fn pixel_dissolve<'gc>(
         // This specific function was gotten by trial-and-error on what might make the output look
         // random.
         fn f(num: u32) -> u32 {
-            num * num + 1
+            // `num` is less than 2^16, so this cannot overflow, but compute in
+            // u64 anyway to keep that true for any future block size.
+            (num as u64 * num as u64 + 1) as u32
         }
         let result_before_xor = (f(halfpiece2)) % (1 << feistel_halfpiece_size);
 
@@ -2175,7 +2177,8 @@ pub fn pixel_dissolve<'gc>(
     let src_height = src_height.max(0);
 
     if src_width == 0 || src_height == 0 {
-        return 0;
+        // Nothing is dissolved, so Flash Player returns the seed unchanged.
+        return random_seed;
     }
 
     let (dest_min_x, dest_min_y) = dest_point;
@@ -2193,7 +2196,8 @@ pub fn pixel_dissolve<'gc>(
     );
 
     if dest_region.width() == 0 || dest_region.height() == 0 {
-        return 0;
+        // Nothing is dissolved, so Flash Player returns the seed unchanged.
+        return random_seed;
     }
 
     let write_offset = (dest_region.x_min, dest_region.y_min);
@@ -2226,7 +2230,12 @@ pub fn pixel_dissolve<'gc>(
     let feistel_block_size: u32 = get_feistel_block_size(final_pixel_sequence_length);
     let permutation_length = 1 << feistel_block_size;
     // Raw permutation index.
-    let mut raw_perm_index = (random_seed % (permutation_length as i32)) as u32;
+    // Use the Euclidean remainder so that a negative `random_seed` still maps
+    // into `0..permutation_length`. A plain `%` keeps the sign of the seed in
+    // Rust, and casting that negative result to `u32` produced a huge index
+    // whose first `+ 1` in the loop below overflowed (panicking in debug
+    // builds, and wrapping in release builds).
+    let mut raw_perm_index = (random_seed as i64).rem_euclid(permutation_length as i64) as u32;
 
     for _ in 0..num_pixels {
         // Feistel permutation index.
@@ -2272,6 +2281,12 @@ pub fn pixel_dissolve<'gc>(
     }
 
     write.set_cpu_dirty(mc, dest_region);
+
+    if num_pixels == 0 {
+        // No permutation steps were taken, so Flash Player returns the seed
+        // unchanged (the pixel at (0, 0) above is still written).
+        return random_seed;
+    }
 
     raw_perm_index as i32
 }

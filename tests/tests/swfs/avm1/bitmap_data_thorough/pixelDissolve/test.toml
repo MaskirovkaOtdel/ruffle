@@ -1,2 +1,5 @@
 num_ticks = 1
-known_failure.panic = "attempt to add with overflow"
+# The player no longer panics on negative `randomSeed` values, but the exact
+# permutation/seed evolution of Flash Player's pixelDissolve is not yet
+# matched for every argument combination in this test.
+known_failure = true
