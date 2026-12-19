@@ -48,7 +48,7 @@ impl<'a> Reader<'a> {
         let method_bodies = self.read_vec_with_len(Self::read_method_body)?;
 
         for (body_idx, body) in method_bodies.iter().enumerate() {
-            let Some(dst) = methods.get_mut(body.method.0 as usize) else {
+            let Some(dst) = methods.get(body.method.0 as usize) else {
                 return Err(AbcParseError::MethodInfoOutOfBounds {
                     method_count: methods.len() as u32,
                     method_index: body.method,
@@ -57,9 +57,17 @@ impl<'a> Reader<'a> {
             if dst.body.is_some() {
                 return Err(AbcParseError::DuplicateMethodBody {
                     method_index: body.method,
+                    method_name: method_display_name(
+                        &constant_pool,
+                        &instances,
+                        &classes,
+                        &scripts,
+                        &methods,
+                        body.method,
+                    ),
                 });
             }
-            dst.body = Some(Index::new(body_idx as u32));
+            methods[body.method.0 as usize].body = Some(Index::new(body_idx as u32));
         }
 
         Ok(AbcFile {
@@ -774,6 +782,83 @@ impl<'a> Reader<'a> {
             variable_name: self.read_index()?,
         })
     }
+}
+
+/// Resolve the local name of a multiname in the constant pool, if it has one.
+///
+/// Constant pool indices in the ABC are 1-based (0 means "none"), while the
+/// pool vectors omit the reserved first entry, hence the `- 1` adjustments.
+fn multiname_local_name(pool: &ConstantPool, index: Index<Multiname>) -> Option<String> {
+    let name_index = match pool.multinames.get(index.0.checked_sub(1)? as usize)? {
+        Multiname::QName { name, .. }
+        | Multiname::QNameA { name, .. }
+        | Multiname::RTQName { name, .. }
+        | Multiname::RTQNameA { name, .. }
+        | Multiname::Multiname { name, .. }
+        | Multiname::MultinameA { name, .. } => *name,
+        Multiname::RTQNameL
+        | Multiname::RTQNameLA
+        | Multiname::MultinameL { .. }
+        | Multiname::MultinameLA { .. }
+        | Multiname::TypeName { .. } => return None,
+    };
+
+    pool.strings
+        .get(name_index.0.checked_sub(1)? as usize)
+        .map(|name| String::from_utf8_lossy(name).into_owned())
+}
+
+/// Compute the display name FP uses for a method in error messages
+/// (e.g. error 1121): `Test/hello()` for a method declared by a trait
+/// on the class `Test`.
+fn method_display_name(
+    pool: &ConstantPool,
+    instances: &[Instance],
+    classes: &[Class],
+    scripts: &[Script],
+    methods: &[Method],
+    method_index: Index<Method>,
+) -> String {
+    // Instance and static traits declared by a class.
+    for (instance, class) in instances.iter().zip(classes.iter()) {
+        for abc_trait in instance.traits.iter().chain(class.traits.iter()) {
+            let trait_method = match abc_trait.kind {
+                TraitKind::Method { method, .. }
+                | TraitKind::Getter { method, .. }
+                | TraitKind::Setter { method, .. } => method,
+                _ => continue,
+            };
+
+            if trait_method == method_index
+                && let (Some(class_name), Some(trait_name)) = (
+                    multiname_local_name(pool, instance.name),
+                    multiname_local_name(pool, abc_trait.name),
+                )
+            {
+                return format!("{class_name}/{trait_name}()");
+            }
+        }
+    }
+
+    // Free-standing functions declared by a script.
+    for script in scripts {
+        for abc_trait in &script.traits {
+            if let TraitKind::Function { function, .. } = abc_trait.kind
+                && function == method_index
+                && let Some(trait_name) = multiname_local_name(pool, abc_trait.name)
+            {
+                return format!("{trait_name}()");
+            }
+        }
+    }
+
+    // Fall back to the name stored in the method info itself.
+    methods
+        .get(method_index.0 as usize)
+        .and_then(|method| method.name.0.checked_sub(1))
+        .and_then(|index| pool.strings.get(index as usize))
+        .map(|name| String::from_utf8_lossy(name).into_owned())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

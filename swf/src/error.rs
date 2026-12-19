@@ -143,9 +143,11 @@ pub enum AbcParseError {
         method_count: u32,
         method_index: avm2::Index<avm2::Method>,
     },
-    // TODO: this should throw error 1121 in FP.
     DuplicateMethodBody {
         method_index: avm2::Index<avm2::Method>,
+        /// The display name of the method (e.g. `Test/hello()`), resolved
+        /// from the trait that declares it. Used for FP's error 1121.
+        method_name: String,
     },
     TooManyOptionalParams {
         num_params: u32,
@@ -187,7 +189,11 @@ impl fmt::Display for AbcParseError {
             ),
             AbcParseError::DuplicateMethodBody {
                 method_index: avm2::Index(index, _),
-            } => write!(f, "Duplicate method body for method #{index}"),
+                method_name,
+            } => write!(
+                f,
+                "Duplicate method body for method #{index} ({method_name})"
+            ),
             AbcParseError::TooManyOptionalParams {
                 num_params,
                 num_optional_params,

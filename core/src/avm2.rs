@@ -5,7 +5,7 @@ use crate::avm2::class::{AllocatorFn, CustomConstructorFn};
 use crate::avm2::e4x::XmlSettings;
 use crate::avm2::error::{
     Error1014Type, make_error_1014, make_error_1027, make_error_1047, make_error_1107,
-    make_error_2022, make_error_2023,
+    make_error_1121, make_error_2022, make_error_2023,
 };
 use crate::avm2::function::exec;
 use crate::avm2::globals::{
@@ -537,6 +537,10 @@ impl<'gc> Avm2<'gc> {
             }) => {
                 let mut activation = Activation::from_nothing(context);
                 return Err(make_error_1027(&mut activation, method_index, method_count));
+            }
+            Err(AbcParseError::DuplicateMethodBody { method_name, .. }) => {
+                let mut activation = Activation::from_nothing(context);
+                return Err(make_error_1121(&mut activation, &method_name));
             }
             Err(_) => {
                 let mut activation = Activation::from_nothing(context);

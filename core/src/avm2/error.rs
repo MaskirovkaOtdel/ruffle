@@ -873,6 +873,16 @@ pub fn make_error_1123<'gc>(activation: &mut Activation<'_, 'gc>, class: Class<'
     ))
 }
 
+#[inline(never)]
+#[cold]
+pub fn make_error_1121<'gc>(activation: &mut Activation<'_, 'gc>, method_name: &str) -> Error<'gc> {
+    make_error!(verify_error(
+        activation,
+        error_message!(1121, method_name),
+        1121
+    ))
+}
+
 make_error_fn!(make_error_1124, 1124, verify_error);
 
 #[inline(never)]
