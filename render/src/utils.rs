@@ -274,6 +274,29 @@ pub fn decode_define_bits_lossless(
 
     let has_alpha = swf_tag.version == 2;
 
+    // The Rgb15 and ColorMap8 branches below index `decoded_data` by the
+    // dimensions from the tag header, so check that the decompressed data
+    // is long enough before indexing it. A well-formed zlib stream can
+    // still decompress to fewer bytes than the header requires.
+    let required_len = match swf_tag.format {
+        swf::BitmapFormat::Rgb15 => {
+            let padded_width = (swf_tag.width as usize + 0b1) & !0b1;
+            padded_width * swf_tag.height as usize * 2
+        }
+        swf::BitmapFormat::Rgb32 => 0,
+        swf::BitmapFormat::ColorMap8 { num_colors } => {
+            let padded_width = (swf_tag.width as usize + 0b11) & !0b11;
+            let palette_len = (num_colors as usize + 1) * if has_alpha { 4 } else { 3 };
+            palette_len + padded_width * swf_tag.height as usize
+        }
+    };
+    if decoded_data.len() < required_len {
+        return Err(Error::InvalidZlibCompression(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "DefineBitsLossless data is too short for its dimensions",
+        )));
+    }
+
     // Swizzle/de-palettize the bitmap.
     let out_data = match swf_tag.format {
         swf::BitmapFormat::Rgb15 => {
@@ -590,5 +613,82 @@ mod tests {
         assert_eq!((bitmap.width(), bitmap.height()), (1, 1));
         assert_eq!(bitmap.format(), BitmapFormat::Rgb);
         assert_eq!(bitmap.data(), &[255, 127, 0]);
+    }
+
+    fn zlib_compress(data: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        let mut encoder =
+            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(data).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    fn lossless_tag(
+        format: swf::BitmapFormat,
+        version: u8,
+        width: u16,
+        height: u16,
+        decompressed: &[u8],
+    ) -> swf::DefineBitsLossless<Vec<u8>> {
+        swf::DefineBitsLossless {
+            version,
+            id: 1,
+            format,
+            width,
+            height,
+            data: zlib_compress(decompressed),
+        }
+    }
+
+    #[test]
+    fn decode_define_bits_lossless_rgb15_truncated() {
+        // A 4x4 Rgb15 image needs 32 bytes of decompressed data; a valid
+        // zlib stream holding only 4 bytes must error instead of panicking.
+        let tag = lossless_tag(swf::BitmapFormat::Rgb15, 1, 4, 4, &[0; 4]);
+        assert!(matches!(
+            decode_define_bits_lossless(&tag),
+            Err(Error::InvalidZlibCompression(_))
+        ));
+    }
+
+    #[test]
+    fn decode_define_bits_lossless_color_map_truncated_palette() {
+        // Four palette entries without alpha take 12 bytes; a valid zlib
+        // stream holding only 4 bytes ends inside the palette.
+        let tag = lossless_tag(
+            swf::BitmapFormat::ColorMap8 { num_colors: 3 },
+            1,
+            4,
+            4,
+            &[0; 4],
+        );
+        assert!(matches!(
+            decode_define_bits_lossless(&tag),
+            Err(Error::InvalidZlibCompression(_))
+        ));
+    }
+
+    #[test]
+    fn decode_define_bits_lossless_sufficient_data() {
+        // 4x4 Rgb15: 4 pixels per padded row, 2 bytes each, 4 rows.
+        let tag = lossless_tag(swf::BitmapFormat::Rgb15, 1, 4, 4, &[0; 32]);
+        let bitmap = decode_define_bits_lossless(&tag).unwrap();
+        assert_eq!((bitmap.width(), bitmap.height()), (4, 4));
+        assert_eq!(bitmap.data().len(), 4 * 4 * 4);
+
+        // 2x2 ColorMap8 with a single palette entry: 3 palette bytes plus
+        // 4 bytes per padded row (2 pixels + 2 padding), 2 rows.
+        let mut data = vec![0; 3];
+        data.extend([0; 8]);
+        let tag = lossless_tag(
+            swf::BitmapFormat::ColorMap8 { num_colors: 0 },
+            1,
+            2,
+            2,
+            &data,
+        );
+        let bitmap = decode_define_bits_lossless(&tag).unwrap();
+        assert_eq!((bitmap.width(), bitmap.height()), (2, 2));
+        assert_eq!(bitmap.data().len(), 2 * 2 * 4);
     }
 }
