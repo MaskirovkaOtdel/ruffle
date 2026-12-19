@@ -58,12 +58,15 @@ impl Iterator for CharIndices<'_> {
     fn next(&mut self) -> Option<Self::Item> {
         let res = (self.start, self.chars.next()?);
 
-        let in_bmp = match &res.1 {
-            Ok(c) => u32::from(*c) <= u16::MAX.into(),
-            Err(_) => false,
+        // Advance by the number of code units consumed: `len_utf16` for a
+        // decoded char, and exactly 1 for an unpaired surrogate (an `Err`
+        // from `DecodeUtf16` always corresponds to a single code unit).
+        let step = match &res.1 {
+            Ok(c) => c.len_utf16(),
+            Err(_) => 1,
         };
 
-        self.start += if in_bmp { 1 } else { 2 };
+        self.start += step;
         Some(res)
     }
 

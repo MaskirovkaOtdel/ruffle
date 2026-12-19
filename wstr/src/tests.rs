@@ -440,3 +440,30 @@ fn parse() {
     test_i32(b"-");
     test_i32(b"+");
 }
+
+#[test]
+fn char_indices() {
+    fn indices(s: &WStr) -> Vec<(usize, Result<char, u16>)> {
+        s.char_indices()
+            .map(|(i, r)| (i, r.map_err(|e| e.unpaired_surrogate())))
+            .collect()
+    }
+
+    // BMP chars step by 1, a valid surrogate pair steps by 2.
+    assert_eq!(
+        indices(WStr::from_units(&[0x61_u16, 0xD83D, 0xDE00, 0x62])),
+        vec![(0, Ok('a')), (1, Ok('\u{1F600}')), (3, Ok('b'))]
+    );
+
+    // An unpaired surrogate is a single code unit: the indices of the
+    // content after it must not drift.
+    assert_eq!(
+        indices(WStr::from_units(&[0xD800_u16, 0x61, 0xDFFF, 0x62])),
+        vec![
+            (0, Err(0xD800)),
+            (1, Ok('a')),
+            (2, Err(0xDFFF)),
+            (3, Ok('b')),
+        ]
+    );
+}
